@@ -19,7 +19,10 @@ export interface AgentConfig {
 	name: string;
 	description: string;
 	tools: string[];
+	/** Primary/default model. Kept for backward compatibility with existing registrations. */
 	model: string;
+	/** Preferred model order. If present, this takes precedence over `model`. */
+	models?: string[];
 	thinking: string;
 	systemPrompt: string;
 	filePath: string;
@@ -156,6 +159,18 @@ export function unregisterAgent(name: string): void {
 // (which creates separate module instances) can access the shared agents array.
 (globalThis as any).__pi_subagents = { registerAgent, unregisterAgent };
 
+function parseCsvList(value: string | undefined): string[] {
+	return (value || "")
+		.split(",")
+		.map((t) => t.trim())
+		.filter(Boolean);
+}
+
+function getModelPreferenceOrder(agent: AgentConfig): string[] {
+	const models = agent.models?.length ? agent.models : [agent.model];
+	return models.filter(Boolean);
+}
+
 function loadAgents(): AgentConfig[] {
 	const agents: AgentConfig[] = [];
 	if (!fs.existsSync(AGENTS_DIR)) return agents;
@@ -165,23 +180,20 @@ function loadAgents(): AgentConfig[] {
 		const content = fs.readFileSync(filePath, "utf-8");
 		const { frontmatter, body } = parseFrontmatter<Record<string, string>>(content);
 		if (!frontmatter.name) continue;
-		const tools = (frontmatter.tools || "")
-			.split(",")
-			.map((t) => t.trim())
-			.filter(Boolean);
-		const rawSubagentAgents = (frontmatter as Record<string, string>).subagent_agents;
-		const subagentAgents = rawSubagentAgents
-			? rawSubagentAgents.split(",").map((t) => t.trim()).filter(Boolean)
-			: undefined;
+		const tools = parseCsvList(frontmatter.tools);
+		const models = parseCsvList(frontmatter.models);
+		const model = models[0] || frontmatter.model || "anthropic/claude-sonnet-4-6";
+		const subagentAgents = parseCsvList((frontmatter as Record<string, string>).subagent_agents);
 		agents.push({
 			name: frontmatter.name,
 			description: frontmatter.description || "",
 			tools,
-			model: frontmatter.model || "anthropic/claude-sonnet-4-6",
+			model,
+			models: models.length > 0 ? models : undefined,
 			thinking: frontmatter.thinking || "medium",
 			systemPrompt: body,
 			filePath,
-			subagentAgents,
+			subagentAgents: subagentAgents.length > 0 ? subagentAgents : undefined,
 		});
 	}
 	return agents;
@@ -285,6 +297,7 @@ function truncLine(text: string, maxWidth: number): string {
 
 async function buildPiArgs(
 	agent: AgentConfig,
+	model: string,
 	task: string,
 	cwd: string,
 ): Promise<{ args: string[]; tempDir: string; childEnv: NodeJS.ProcessEnv | undefined }> {
@@ -328,7 +341,7 @@ async function buildPiArgs(
 		args.push("--extension", extPath);
 	}
 
-	args.push("--models", agent.model);
+	args.push("--models", model);
 	args.push("--thinking", agent.thinking);
 	args.push("--append-system-prompt", promptPath);
 
@@ -402,12 +415,13 @@ function extractToolArgsPreview(args: Record<string, unknown>): string {
 
 async function runSubagent(
 	agent: AgentConfig,
+	model: string,
 	task: string,
 	cwd: string,
 	signal: AbortSignal | undefined,
 	onUpdate?: (progress: AgentProgress, usage: AgentResult["usage"]) => void,
 ): Promise<AgentResult> {
-	const { args, tempDir, childEnv } = await buildPiArgs(agent, task, cwd);
+	const { args, tempDir, childEnv } = await buildPiArgs(agent, model, task, cwd);
 	const command = args[0];
 	const spawnArgs = args.slice(1);
 
@@ -416,7 +430,7 @@ async function runSubagent(
 		task,
 		output: "",
 		exitCode: 0,
-		model: agent.model,
+		model,
 		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
 		progress: {
 			agent: agent.name,
@@ -573,7 +587,10 @@ async function runSubagent(
 			resolve(code ?? 1);
 		});
 
-		proc.on("error", () => resolve(1));
+		proc.on("error", (err) => {
+			progress.error = err.message;
+			resolve(1);
+		});
 
 		if (signal) {
 			const kill = () => {
@@ -605,6 +622,89 @@ async function runSubagent(
 	}
 
 	return result;
+}
+
+function createFailedModelResult(
+	agent: AgentConfig,
+	model: string,
+	task: string,
+	error: unknown,
+	contextWindow: number | undefined,
+): AgentResult {
+	const message = error instanceof Error ? error.message : String(error || "Unknown error");
+	return {
+		agent: agent.name,
+		task,
+		output: `Error: ${message}`,
+		exitCode: 1,
+		model,
+		contextWindow,
+		usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
+		progress: {
+			agent: agent.name,
+			status: "failed",
+			task,
+			recentTools: [],
+			toolCount: 0,
+			tokens: 0,
+			durationMs: 0,
+			lastMessage: "",
+			error: message,
+		},
+	};
+}
+
+function didSubagentFail(result: AgentResult): boolean {
+	return result.exitCode !== 0 || !!result.progress.error;
+}
+
+async function runSubagentWithModelFallbacks(
+	agent: AgentConfig,
+	task: string,
+	cwd: string,
+	signal: AbortSignal | undefined,
+	getContextWindow: (model: string) => number | undefined,
+	onUpdate?: (results: AgentResult[]) => void,
+): Promise<{ results: AgentResult[]; successful?: AgentResult }> {
+	const attempts: AgentResult[] = [];
+	const models = getModelPreferenceOrder(agent);
+
+	for (const model of models) {
+		const contextWindow = getContextWindow(model);
+		const liveResult: AgentResult = {
+			agent: agent.name,
+			task,
+			output: "",
+			exitCode: -1,
+			model,
+			contextWindow,
+			usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
+			progress: { agent: agent.name, status: "running" as const, task, recentTools: [], toolCount: 0, tokens: 0, durationMs: 0, lastMessage: "" },
+		};
+
+		let result: AgentResult;
+		try {
+			result = await runSubagent(agent, model, task, cwd, signal, (progress, usage) => {
+				liveResult.progress = progress;
+				liveResult.usage = { ...usage };
+				onUpdate?.([...attempts, liveResult]);
+			});
+			result.contextWindow = contextWindow;
+		} catch (err) {
+			result = createFailedModelResult(agent, model, task, err, contextWindow);
+		}
+
+		attempts.push(result);
+		onUpdate?.([...attempts]);
+
+		if (!didSubagentFail(result)) {
+			return { results: attempts, successful: result };
+		}
+
+		if (signal?.aborted) break;
+	}
+
+	return { results: attempts };
 }
 
 // ── Throttle ──────────────────────────────────────────────────────────
@@ -839,36 +939,39 @@ export default function (pi: ExtensionAPI) {
 				throw new Error(`Unknown agent: ${params.agent}. Available agents: ${available}`);
 			}
 
-			const [provider, modelId] = (agent.model || "").split("/");
-			const contextWindow = provider && modelId ? ctx.modelRegistry.find(provider, modelId)?.contextWindow : undefined;
-			const liveResult: AgentResult = {
-				agent: params.agent,
-				task: params.task,
-				output: "",
-				exitCode: -1,
-				model: agent.model,
-				contextWindow,
-				usage: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, cost: 0, turns: 0 },
-				progress: { agent: params.agent, status: "running" as const, task: params.task, recentTools: [], toolCount: 0, tokens: 0, durationMs: 0, lastMessage: "" },
+			const getContextWindow = (model: string): number | undefined => {
+				const slash = (model || "").indexOf("/");
+				if (slash <= 0) return undefined;
+				const provider = model.slice(0, slash);
+				const modelId = model.slice(slash + 1);
+				return modelId ? ctx.modelRegistry.find(provider, modelId)?.contextWindow : undefined;
 			};
 
-			const result = await semaphore.run(() =>
-				runSubagent(agent, params.task!, params.cwd ?? cwd, signal, (progress, usage) => {
-					liveResult.progress = progress;
-					liveResult.usage = { ...usage };
+			const { results, successful } = await semaphore.run(() =>
+				runSubagentWithModelFallbacks(agent, params.task!, params.cwd ?? cwd, signal, getContextWindow, (liveResults) => {
 					onUpdate?.({
 						content: [{ type: "text", text: "(running...)" }],
-						details: { results: [liveResult] },
+						details: { results: liveResults },
 					});
 				}),
 			);
 
-			result.contextWindow = contextWindow;
-			const isError = result.exitCode !== 0 || !!result.progress.error;
+			if (successful) {
+				const winnerIndex = results.indexOf(successful);
+				const fallbackNote = winnerIndex > 0
+					? `Model fallback succeeded with ${successful.model} after ${winnerIndex} failed attempt${winnerIndex === 1 ? "" : "s"}.\n\n`
+					: "";
+				return {
+					content: [{ type: "text", text: fallbackNote + (successful.output || "(no output)") }],
+					details: { results },
+				};
+			}
+
+			const attempted = results.map((r) => r.model || "unknown").join(", ") || "none";
 			return {
-				content: [{ type: "text", text: result.output || "(no output)" }],
-				details: { results: [result] },
-				...(isError ? { isError: true } : {}),
+				content: [{ type: "text", text: `All model attempts failed for ${agent.name}: ${attempted}.` }],
+				details: { results },
+				isError: true,
 			};
 		},
 
@@ -925,7 +1028,10 @@ export default function (pi: ExtensionAPI) {
 			const w = getTermWidth() - 4;
 			const expanded = options.expanded;
 			const c = new Container();
-			c.addChild(renderAgentProgress(details.results[0], theme, expanded, w));
+			details.results.forEach((agentResult, index) => {
+				if (index > 0) c.addChild(new Spacer(1));
+				c.addChild(renderAgentProgress(agentResult, theme, expanded, w));
+			});
 			return c;
 		},
 	});

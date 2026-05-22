@@ -39,6 +39,8 @@ Subagents return text only — there's no file handoff. If the parent needs arti
 
 Large outputs (>`DEFAULT_MAX_BYTES`) are head-truncated before being returned to the parent.
 
+If an agent defines `models`, the subagent tool treats that list as model preference order. It runs the same agent prompt and tools with each model in order until one attempt succeeds or all attempts fail. The result UI renders every attempted model so failures and fallbacks remain observable.
+
 ## UI
 
 Two levels, toggled with `ctrl+o`:
@@ -59,7 +61,7 @@ Create markdown files with YAML frontmatter in your extension's directory (e.g. 
 name: my-agent
 description: Does a specific thing
 tools: web_search, video_extract
-model: claude-sonnet-4-20250514
+models: anthropic/claude-sonnet-4-6, anthropic/claude-haiku-4-5
 ---
 
 You are an agent that does a specific thing...
@@ -69,7 +71,8 @@ Frontmatter fields:
 - **name** (required) — unique agent name, used in `{ agent: "my-agent" }` calls
 - **description** — short description
 - **tools** — comma-separated list of tools the agent needs (builtin or extension). Include `subagent` here to let this agent spawn other agents.
-- **model** — model identifier (defaults to `anthropic/claude-sonnet-4-6`)
+- **model** — model identifier (defaults to `anthropic/claude-sonnet-4-6`). Ignored when `models` is present.
+- **models** — comma-separated preferred model order. The first model is tried first; if the subagent process fails, exits non-zero, or reports an error, the next model is tried. All attempts are surfaced in the tool result for observability.
 - **thinking** — reasoning level: `off`, `low`, `medium`, `high` (defaults to `medium`)
 - **subagent_agents** — if `subagent` is in `tools`, restrict which agents this one may spawn. Comma-separated list of agent names. Omit for no restriction. Enforced by passing `PI_SUBAGENT_ALLOWED` env to the child `pi` process — the child's subagents extension filters its registry before any tool description sees it, so the child LLM literally can't reference an agent outside the allowlist.
 
@@ -88,7 +91,8 @@ interface AgentConfig {
   name: string;
   description: string;
   tools: string[];
-  model: string;
+  model: string;           // backward-compatible default/primary model
+  models?: string[];       // optional preferred model order; takes precedence over model
   thinking: string;        // "off" | "low" | "medium" | "high"
   systemPrompt: string;
   filePath: string;
@@ -111,6 +115,9 @@ function registerMyAgents(): void {
     if (!frontmatter.name) continue;
 
     const tools = (frontmatter.tools || "").split(",").map(t => t.trim()).filter(Boolean);
+    const models = frontmatter.models
+      ? frontmatter.models.split(",").map(t => t.trim()).filter(Boolean)
+      : undefined;
     const subagentAgents = frontmatter.subagent_agents
       ? frontmatter.subagent_agents.split(",").map(t => t.trim()).filter(Boolean)
       : undefined;
@@ -119,7 +126,8 @@ function registerMyAgents(): void {
         name: frontmatter.name,
         description: frontmatter.description || "",
         tools,
-        model: frontmatter.model || "anthropic/claude-sonnet-4-6",
+        model: models?.[0] || frontmatter.model || "anthropic/claude-sonnet-4-6",
+        ...(models ? { models } : {}),
         thinking: frontmatter.thinking || "medium",
         systemPrompt: body,
         filePath,
