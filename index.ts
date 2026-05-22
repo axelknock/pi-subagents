@@ -112,7 +112,7 @@ const BUILTIN_TOOLS = new Set(["read", "write", "edit", "bash", "grep", "find", 
 
 // Custom tools that require loading an extension into the subagent process
 const EXT_BASE = path.join(process.env.HOME || "~", ".pi", "agent", "extensions");
-const CUSTOM_TOOL_EXTENSIONS: Record<string, string> = {
+const DEFAULT_CUSTOM_TOOL_EXTENSIONS: Record<string, string> = {
 	web_search: path.join(EXT_BASE, "web-search", "index.ts"),
 	web_fetch: path.join(EXT_BASE, "web-fetch", "index.ts"),
 	safe_bash: path.join(TOOLS_DIR, "safe-bash.ts"),
@@ -124,6 +124,45 @@ const CUSTOM_TOOL_EXTENSIONS: Record<string, string> = {
 	// same index.ts via `--extension`, sees its own subagent tool, and (if
 	// PI_SUBAGENT_ALLOWED is set) only registers the allowlisted agents.
 	subagent: path.join(EXT_DIR, "index.ts"),
+};
+
+function expandHome(p: string): string {
+	if (p === "~") return os.homedir();
+	if (p.startsWith("~/")) return path.join(os.homedir(), p.slice(2));
+	return p;
+}
+
+function loadEnvToolExtensions(): Record<string, string> {
+	const raw = process.env.PI_SUBAGENTS_TOOL_EXTENSIONS;
+	if (!raw) return {};
+
+	try {
+		const parsed = JSON.parse(raw) as unknown;
+		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+			console.error("PI_SUBAGENTS_TOOL_EXTENSIONS must be a JSON object mapping tool names to extension paths");
+			return {};
+		}
+
+		const extensions: Record<string, string> = {};
+		for (const [tool, extPath] of Object.entries(parsed)) {
+			const name = tool.trim();
+			if (!name) continue;
+			if (typeof extPath !== "string" || !extPath.trim()) {
+				console.error(`Skipping PI_SUBAGENTS_TOOL_EXTENSIONS entry for ${name}: extension path must be a non-empty string`);
+				continue;
+			}
+			extensions[name] = expandHome(extPath.trim());
+		}
+		return extensions;
+	} catch (err) {
+		console.error(`Failed to parse PI_SUBAGENTS_TOOL_EXTENSIONS: ${err instanceof Error ? err.message : String(err)}`);
+		return {};
+	}
+}
+
+const CUSTOM_TOOL_EXTENSIONS: Record<string, string> = {
+	...DEFAULT_CUSTOM_TOOL_EXTENSIONS,
+	...loadEnvToolExtensions(),
 };
 
 // ── Agent Discovery & Registration ────────────────────────────────────
