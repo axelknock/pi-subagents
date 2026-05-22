@@ -148,6 +148,7 @@ export function registerAgent(config: AgentConfig): void {
 	if (agents.find((a) => a.name === config.name)) {
 		throw new Error(`Agent already registered: ${config.name}`);
 	}
+	getModelPreferenceOrder(config);
 	agents.push(config);
 }
 
@@ -166,8 +167,19 @@ function parseCsvList(value: string | undefined): string[] {
 		.filter(Boolean);
 }
 
+function assertValidModelIdentifiers(models: string[], source: string): void {
+	const invalid = models.find((model) => /\s/.test(model));
+	if (invalid) {
+		throw new Error(
+			`Invalid model identifier in ${source}: ${JSON.stringify(invalid)}. ` +
+				"Model identifiers cannot contain whitespace; separate multiple models with commas.",
+		);
+	}
+}
+
 function getModelPreferenceOrder(agent: AgentConfig): string[] {
 	const models = agent.models?.length ? agent.models : [agent.model];
+	assertValidModelIdentifiers(models, `agent ${agent.name}`);
 	return models.filter(Boolean);
 }
 
@@ -182,6 +194,7 @@ function loadAgents(): AgentConfig[] {
 		if (!frontmatter.name) continue;
 		const tools = parseCsvList(frontmatter.tools);
 		const models = parseCsvList(frontmatter.models);
+		assertValidModelIdentifiers(models, `${filePath} frontmatter models`);
 		const model = models[0] || frontmatter.model || "anthropic/claude-sonnet-4-6";
 		const subagentAgents = parseCsvList((frontmatter as Record<string, string>).subagent_agents);
 		agents.push({
