@@ -359,7 +359,7 @@ async function buildPiArgs(
 		args.push("--extension", extPath);
 	}
 
-	args.push("--models", model);
+	args.push("--model", model);
 	args.push("--thinking", agent.thinking);
 	args.push("--append-system-prompt", promptPath);
 
@@ -553,7 +553,6 @@ async function runSubagent(
 							progress.tokens = (u as { totalTokens?: number }).totalTokens
 								|| (u.input || 0) + (u.output || 0) + (u.cacheRead || 0) + (u.cacheWrite || 0);
 						}
-						if (evt.message.model) result.model = evt.message.model;
 						if (evt.message.errorMessage) progress.error = evt.message.errorMessage;
 
 						const text = extractTextFromContent(evt.message.content);

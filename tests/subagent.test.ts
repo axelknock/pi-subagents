@@ -73,7 +73,10 @@ describe("subagents extension", () => {
 					message: {
 						role: "assistant",
 						content: [{ type: "text", text: "Researcher succeeded on fallback model." }],
-						model: "mock/second",
+						// Simulate pi reporting the process default/current model instead of
+						// the requested fallback candidate. The UI should still show the
+						// attempted model from the agent's `models` list.
+						model: "mock/gpt-5.5",
 						usage: { input: 10, output: 5, cacheRead: 0, cacheWrite: 0, cost: { total: 0 } },
 					},
 				},
