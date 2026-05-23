@@ -49,12 +49,14 @@ export default function (pi: ExtensionAPI) {
 				Type.Number({ description: "Timeout in seconds (optional)" }),
 			),
 		}),
-		async execute(toolCallId, params, signal, onUpdate, ctx) {
+		async execute(toolCallId: any, params: any, signalOrCtx?: any, onUpdateMaybe?: any) {
+			const actualSignal: AbortSignal | undefined = signalOrCtx && typeof signalOrCtx.addEventListener === "function" ? signalOrCtx : undefined;
+			const onUpdate = typeof onUpdateMaybe === "function" ? onUpdateMaybe : undefined;
 			const danger = isDangerous(params.command);
 			if (danger) {
 				throw new Error(danger);
 			}
-			return bashTool.execute(toolCallId, params, signal, onUpdate);
+			return bashTool.execute(toolCallId, params, actualSignal, onUpdate);
 		},
-	});
+	} as any);
 }

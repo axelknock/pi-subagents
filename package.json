@@ -1,0 +1,34 @@
+{
+  "name": "pi-subagents",
+  "version": "1.0.0",
+  "description": "A [pi](https://github.com/earendil-works/pi) extension that registers a single `subagent` tool with three agents:",
+  "type": "module",
+  "main": "index.ts",
+  "scripts": {
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/axelknock/pi-subagents.git"
+  },
+  "keywords": [],
+  "author": "",
+  "license": "MIT",
+  "bugs": {
+    "url": "https://github.com/axelknock/pi-subagents/issues"
+  },
+  "homepage": "https://github.com/axelknock/pi-subagents#readme",
+  "devDependencies": {
+    "@marcfargas/pi-test-harness": "^0.5.0",
+    "@mariozechner/pi-agent-core": "^0.50.9",
+    "@mariozechner/pi-ai": "^0.50.9",
+    "@mariozechner/pi-coding-agent": "^0.50.9",
+    "@mariozechner/pi-tui": "^0.50.9",
+    "@sinclair/typebox": "^0.34.49",
+    "@types/node": "^25.9.1",
+    "strip-ansi": "^7.2.0",
+    "typescript": "^6.0.3",
+    "vitest": "^4.1.7"
+  }
+}

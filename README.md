@@ -14,6 +14,21 @@ A [pi](https://github.com/earendil-works/pi) extension that registers a single `
 
 `safe_bash` ships in this repo (`tools/safe-bash.ts`). `web_search` and `web_fetch` do not — `researcher` and `worker` depend on them. Grab those two extensions from [amosblomqvist/pi-config](https://github.com/amosblomqvist/pi-config) (`extensions/web-search/`, `extensions/web-fetch/`) and drop them into `~/.pi/agent/extensions/`. Without them the affected agents will launch with an empty tool allowlist and silently do nothing useful.
 
+## Testing
+
+This repo uses [`@marcfargas/pi-test-harness`](https://github.com/marcfargas/pi-test-harness) to exercise the extension without real LLM calls. The tests load `index.ts` through pi's extension machinery and use the harness's mocked `pi` CLI for the subprocesses spawned by the `subagent` tool.
+
+```bash
+npm install
+npm run typecheck
+npm test
+```
+
+Current coverage verifies that:
+- the `subagent` tool runs a configured agent through a mocked child pi process;
+- model fallback attempts continue after a failed child process;
+- unknown agents fail before spawning a child process.
+
 ## Usage
 
 One tool call = one subagent:

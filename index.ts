@@ -9,7 +9,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@mariozechner/pi-coding-agent";
-import { getMarkdownTheme, parseFrontmatter, truncateHead, withFileMutationQueue, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@mariozechner/pi-coding-agent";
+import { getMarkdownTheme, parseFrontmatter, truncateHead, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "@mariozechner/pi-coding-agent";
 import { Container, Markdown, Spacer, Text, visibleWidth } from "@mariozechner/pi-tui";
 import { Type } from "@sinclair/typebox";
 
@@ -215,9 +215,16 @@ function loadAgents(): AgentConfig[] {
 // ── Pi Binary Resolution ──────────────────────────────────────────────
 
 function resolvePiBinary(): { command: string; baseArgs: string[] } {
-	// Resolve the pi entry point from process.argv[1]
+	// Allow tests or callers to force a specific pi binary/shim.
+	const override = process.env.PI_SUBAGENT_PI_BIN;
+	if (override) return { command: override, baseArgs: [] };
+
+	// Resolve the pi entry point from process.argv[1] only when the current
+	// process actually appears to be the pi CLI. In test runners, process.argv[1]
+	// is often vitest/jest/etc.; spawning that with pi flags hangs or fails and
+	// also bypasses PATH-based pi shims such as @marcfargas/pi-test-harness.
 	const entry = process.argv[1];
-	if (entry) {
+	if (entry && /(?:^|[/\\])pi(?:\.(?:mjs|cjs|js))?$/i.test(entry)) {
 		try {
 			const realEntry = fs.realpathSync(entry);
 			if (/\.(?:mjs|cjs|js)$/i.test(realEntry)) {
@@ -319,9 +326,7 @@ async function buildPiArgs(
 
 	// Write system prompt to temp file
 	const promptPath = path.join(tempDir, `${agent.name}.md`);
-	await withFileMutationQueue(promptPath, async () => {
-		await fs.promises.writeFile(promptPath, agent.systemPrompt, { encoding: "utf-8", mode: 0o600 });
-	});
+	await fs.promises.writeFile(promptPath, agent.systemPrompt, { encoding: "utf-8", mode: 0o600 });
 
 	const args = [...piBin.baseArgs, "--mode", "json", "-p", "--no-session", "--no-skills"];
 
@@ -362,9 +367,7 @@ async function buildPiArgs(
 	const TASK_LIMIT = 8000;
 	if (task.length > TASK_LIMIT) {
 		const taskPath = path.join(tempDir, "task.md");
-		await withFileMutationQueue(taskPath, async () => {
-			await fs.promises.writeFile(taskPath, `Task: ${task}`, { encoding: "utf-8", mode: 0o600 });
-		});
+		await fs.promises.writeFile(taskPath, `Task: ${task}`, { encoding: "utf-8", mode: 0o600 });
 		args.push(`@${taskPath}`);
 	} else {
 		args.push(`Task: ${task}`);
@@ -939,8 +942,11 @@ export default function (pi: ExtensionAPI) {
 			cwd: Type.Optional(Type.String({ description: "Working directory for the agent process" })),
 		}),
 
-		async execute(toolCallId, params, signal, onUpdate, ctx) {
-			const cwd = ctx.cwd;
+		async execute(toolCallId: any, params: any, signalOrCtx?: any, onUpdateMaybe?: any, ctxMaybe?: any) {
+			const actualSignal: AbortSignal | undefined = signalOrCtx && typeof signalOrCtx.addEventListener === "function" ? signalOrCtx : undefined;
+			const onUpdate = typeof onUpdateMaybe === "function" ? onUpdateMaybe : undefined;
+			const ctx = ctxMaybe && typeof ctxMaybe === "object" ? ctxMaybe : signalOrCtx && typeof signalOrCtx.cwd === "string" ? signalOrCtx : undefined;
+			const cwd = ctx?.cwd ?? process.cwd();
 
 			if (!params.agent || !params.task) {
 				throw new Error("`subagent` requires both `agent` and `task`. To fan out work, emit multiple `subagent` tool calls in the same turn — they run in parallel.");
@@ -957,22 +963,29 @@ export default function (pi: ExtensionAPI) {
 				if (slash <= 0) return undefined;
 				const provider = model.slice(0, slash);
 				const modelId = model.slice(slash + 1);
-				return modelId ? ctx.modelRegistry.find(provider, modelId)?.contextWindow : undefined;
+				const registry = ctx?.modelRegistry as { find?: (provider: string, modelId: string) => { contextWindow?: number } | undefined } | undefined;
+				return modelId ? registry?.find?.(provider, modelId)?.contextWindow : undefined;
 			};
 
 			const { results, successful } = await semaphore.run(() =>
-				runSubagentWithModelFallbacks(agent, params.task!, params.cwd ?? cwd, signal, getContextWindow, (liveResults) => {
-					onUpdate?.({
-						content: [{ type: "text", text: "(running...)" }],
-						details: { results: liveResults },
-					});
+				runSubagentWithModelFallbacks(agent, params.task!, params.cwd ?? cwd, actualSignal, getContextWindow, (liveResults) => {
+					if (typeof onUpdate === "function") {
+						onUpdate({
+							content: [{ type: "text", text: "(running...)" }],
+							details: { results: liveResults },
+						});
+					}
 				}),
 			);
 
 			if (successful) {
 				const winnerIndex = results.indexOf(successful);
+				const failedAttempts = results.slice(0, winnerIndex);
+				const failedSummary = failedAttempts
+					.map((r) => `${r.model || "unknown"}${r.progress.error ? ` (${r.progress.error})` : ""}`)
+					.join(", ");
 				const fallbackNote = winnerIndex > 0
-					? `Model fallback succeeded with ${successful.model} after ${winnerIndex} failed attempt${winnerIndex === 1 ? "" : "s"}.\n\n`
+					? `Model fallback succeeded with ${successful.model} after ${winnerIndex} failed attempt${winnerIndex === 1 ? "" : "s"}. Failed attempts: ${failedSummary}.\n\n`
 					: "";
 				return {
 					content: [{ type: "text", text: fallbackNote + (successful.output || "(no output)") }],
@@ -995,7 +1008,7 @@ export default function (pi: ExtensionAPI) {
 		// args delta, so in the expanded branch the full task text grows token by
 		// token while the master LLM is still writing the prompt — mirroring how
 		// `write`/`edit` reveal their `content` field live.
-		renderCall(args, theme, context) {
+		renderCall(args: any, theme: any, context: any) {
 			// Collapsed view (default): single-line header + 60-char task preview.
 			if (!context.expanded) {
 				if (!args.agent) {
@@ -1030,7 +1043,7 @@ export default function (pi: ExtensionAPI) {
 		},
 
 		// ── Render: result ──
-		renderResult(result, options, theme, context) {
+		renderResult(result: any, options: any, theme: any, context: any) {
 			const details = result.details as Details | undefined;
 			if (!details?.results?.length) {
 				const t = result.content[0];
@@ -1047,5 +1060,5 @@ export default function (pi: ExtensionAPI) {
 			});
 			return c;
 		},
-	});
+	} as any);
 }
