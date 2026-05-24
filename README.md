@@ -27,10 +27,15 @@ Each subagent runs as an isolated `pi` process with no inherited context — all
 
 ## Config
 
-Optional `config.json` next to `index.ts`:
+Optional config is read from `~/.config/pi/extensions/pi-subagents/config.json` by default. Set `PI_SUBAGENTS_CONFIG` to point at a different JSON settings file.
 
 ```json
-{ "maxConcurrency": 4 }
+{
+  "maxConcurrency": 4,
+  "toolExtensions": {
+    "semantic_search": "~/.pi/agent/extensions/semantic-search/index.ts"
+  }
+}
 ```
 
 ## Output
@@ -146,13 +151,15 @@ Call `registerMyAgents()` when your extension activates (e.g. in a command handl
 
 Built-in tools (`read`, `write`, `edit`, `bash`, `grep`, `find`, `ls`) work automatically. Any other tool the agent lists in its frontmatter must have a corresponding entry in the custom-tool extension map so the child `pi` process can load the extension that registers it.
 
-This extension ships with defaults for `web_search`, `web_fetch`, `safe_bash`, `video_extract`, `youtube_search`, `google_image_search`, and `subagent`. To add more tools, set `PI_SUBAGENTS_TOOL_EXTENSIONS` to a JSON object mapping tool names to extension entrypoint paths:
+This extension ships with defaults for `web_search`, `web_fetch`, `safe_bash`, `video_extract`, `youtube_search`, `google_image_search`, and `subagent`. To add more tools, add a `toolExtensions` object to the pi-subagents config file. The config path defaults to `~/.config/pi/extensions/pi-subagents/config.json`; set `PI_SUBAGENTS_CONFIG` to point at a different JSON settings file:
 
-```bash
-export PI_SUBAGENTS_TOOL_EXTENSIONS='{
-  "semantic_search": "~/.pi/agent/extensions/semantic-search/index.ts",
-  "github_read_file": "/Users/me/.pi/agent/extensions/github-read-file/index.ts"
-}'
+```json
+{
+  "toolExtensions": {
+    "semantic_search": "~/.pi/agent/extensions/semantic-search/index.ts",
+    "github_read_file": "/Users/me/.pi/agent/extensions/github-read-file/index.ts"
+  }
+}
 ```
 
 Then agents can request those tools in frontmatter:
@@ -164,12 +171,14 @@ tools: read, semantic_search, github_read_file
 ---
 ```
 
-Environment entries extend and override the built-in defaults, so you can also point an existing tool name at a custom location:
+Config entries extend and override the built-in defaults, so you can also point an existing tool name at a custom location:
 
-```bash
-export PI_SUBAGENTS_TOOL_EXTENSIONS='{
-  "web_search": "/custom/extensions/web-search/index.ts"
-}'
+```json
+{
+  "toolExtensions": {
+    "web_search": "/custom/extensions/web-search/index.ts"
+  }
+}
 ```
 
 The `subagent` tool itself is in the default map pointing back to this extension's own `index.ts` — that's how an agent like `worker` can recursively spawn other agents. Recursion is bounded only by each agent's `subagent_agents` allowlist (e.g. worker can spawn scout/researcher, neither of which declares the `subagent` tool, so the chain stops at depth 2).

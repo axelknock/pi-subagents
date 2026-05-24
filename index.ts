@@ -93,20 +93,30 @@ interface Details {
 
 interface ExtensionConfig {
 	maxConcurrency?: number;
+	toolExtensions?: Record<string, string>;
 }
 
 const EXT_DIR = path.dirname(new URL(import.meta.url).pathname);
 const AGENTS_DIR = path.join(EXT_DIR, "agents");
 const TOOLS_DIR = path.join(EXT_DIR, "tools");
-const CONFIG_PATH = path.join(EXT_DIR, "config.json");
+const DEFAULT_CONFIG_PATH = path.join(os.homedir(), ".config", "pi", "extensions", "pi-subagents", "config.json");
 const DEFAULT_MAX_CONCURRENCY = 4;
+const CONFIG_PATH_ENV = "PI_SUBAGENTS_CONFIG";
+
+function getConfigPath(): string {
+	const override = process.env[CONFIG_PATH_ENV]?.trim();
+	return override ? expandHome(override) : DEFAULT_CONFIG_PATH;
+}
 
 function loadConfig(): ExtensionConfig {
+	const configPath = getConfigPath();
 	try {
-		if (fs.existsSync(CONFIG_PATH)) {
-			return JSON.parse(fs.readFileSync(CONFIG_PATH, "utf-8")) as ExtensionConfig;
+		if (fs.existsSync(configPath)) {
+			return JSON.parse(fs.readFileSync(configPath, "utf-8")) as ExtensionConfig;
 		}
-	} catch {}
+	} catch (err) {
+		console.error(`Failed to load ${CONFIG_PATH_ENV} file at ${configPath}: ${err instanceof Error ? err.message : String(err)}`);
+	}
 	return {};
 }
 
@@ -135,37 +145,32 @@ function expandHome(p: string): string {
 	return p;
 }
 
-function loadEnvToolExtensions(): Record<string, string> {
-	const raw = process.env.PI_SUBAGENTS_TOOL_EXTENSIONS;
-	if (!raw) return {};
+function loadConfigToolExtensions(config: ExtensionConfig): Record<string, string> {
+	const parsed = config.toolExtensions as unknown;
+	if (!parsed) return {};
 
-	try {
-		const parsed = JSON.parse(raw) as unknown;
-		if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
-			console.error("PI_SUBAGENTS_TOOL_EXTENSIONS must be a JSON object mapping tool names to extension paths");
-			return {};
-		}
-
-		const extensions: Record<string, string> = {};
-		for (const [tool, extPath] of Object.entries(parsed)) {
-			const name = tool.trim();
-			if (!name) continue;
-			if (typeof extPath !== "string" || !extPath.trim()) {
-				console.error(`Skipping PI_SUBAGENTS_TOOL_EXTENSIONS entry for ${name}: extension path must be a non-empty string`);
-				continue;
-			}
-			extensions[name] = expandHome(extPath.trim());
-		}
-		return extensions;
-	} catch (err) {
-		console.error(`Failed to parse PI_SUBAGENTS_TOOL_EXTENSIONS: ${err instanceof Error ? err.message : String(err)}`);
+	if (typeof parsed !== "object" || Array.isArray(parsed)) {
+		console.error(`toolExtensions in ${getConfigPath()} must be a JSON object mapping tool names to extension paths`);
 		return {};
 	}
+
+	const extensions: Record<string, string> = {};
+	for (const [tool, extPath] of Object.entries(parsed)) {
+		const name = tool.trim();
+		if (!name) continue;
+		if (typeof extPath !== "string" || !extPath.trim()) {
+			console.error(`Skipping toolExtensions entry for ${name}: extension path must be a non-empty string`);
+			continue;
+		}
+		extensions[name] = expandHome(extPath.trim());
+	}
+	return extensions;
 }
 
+const EXTENSION_CONFIG = loadConfig();
 const CUSTOM_TOOL_EXTENSIONS: Record<string, string> = {
 	...DEFAULT_CUSTOM_TOOL_EXTENSIONS,
-	...loadEnvToolExtensions(),
+	...loadConfigToolExtensions(EXTENSION_CONFIG),
 };
 
 // ── Agent Discovery & Registration ────────────────────────────────────
@@ -950,8 +955,7 @@ function renderAgentProgress(
 // ── Extension ─────────────────────────────────────────────────────────
 
 export default function (pi: ExtensionAPI) {
-	const config = loadConfig();
-	const semaphore = new Semaphore(config.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
+	const semaphore = new Semaphore(EXTENSION_CONFIG.maxConcurrency ?? DEFAULT_MAX_CONCURRENCY);
 	agents = loadAgents();
 
 	// If spawned as a child by a parent subagent process, PI_SUBAGENT_ALLOWED
